@@ -145,24 +145,44 @@ func chartRules(file string) []rbacv1.PolicyRule {
 
 // installationUser returns the config of a new user that holds only what the
 // chart grants an installation scoped to namespaces with rbac.namespaced: the
-// cluster rules through a ClusterRole, and the namespaced rules through a
-// Role in each of namespaces. It returns once the API server applies them.
+// cluster rules through a ClusterRole, and the namespaced and Secret rules
+// through a Role in each of namespaces. It returns once the API server applies
+// them.
 func installationUser(ctx context.Context, name string, namespaces ...string) *rest.Config {
+	GinkgoHelper()
+	return installationUserWithSecrets(ctx, name, namespaces, namespaces)
+}
+
+// installationUserWithSecrets returns the config of a new user that holds
+// only what the chart grants an installation scoped to namespaces with
+// rbac.namespaced and secretNamespaces: the cluster rules through a
+// ClusterRole, the namespaced rules through a Role in each of namespaces, and
+// the Secret rules through a Role in each of secretNamespaces alone. It
+// returns once the API server applies them.
+func installationUserWithSecrets(ctx context.Context, name string, namespaces, secretNamespaces []string) *rest.Config {
 	GinkgoHelper()
 	user, err := testEnv.AddUser(envtest.User{Name: name}, nil)
 	Expect(err).NotTo(HaveOccurred())
 	subjects := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}}
-	objects := make([]client.Object, 0, 2+2*len(namespaces))
+	objects := make([]client.Object, 0, 2+2*len(namespaces)+2*len(secretNamespaces))
 	objects = append(objects,
 		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}, Rules: chartRules("manager-cluster-rules.yaml")},
 		&rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}, Subjects: subjects,
 			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name}})
-	for _, namespace := range namespaces {
-		objects = append(objects,
-			&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-				Rules: chartRules("manager-namespaced-rules.yaml")},
-			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Subjects: subjects,
-				RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}})
+	for _, role := range []struct {
+		name, file string
+		namespaces []string
+	}{
+		{name, "manager-namespaced-rules.yaml", namespaces},
+		{name + "-secrets", "manager-secret-rules.yaml", secretNamespaces},
+	} {
+		for _, namespace := range role.namespaces {
+			objects = append(objects,
+				&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: role.name, Namespace: namespace},
+					Rules: chartRules(role.file)},
+				&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: role.name, Namespace: namespace},
+					Subjects: subjects, RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.name}})
+		}
 	}
 	for _, obj := range objects {
 		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
@@ -172,13 +192,21 @@ func installationUser(ctx context.Context, name string, namespaces ...string) *r
 	userClient, err := client.New(user.Config(), client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 	Eventually(func(g Gomega) {
-		for _, namespace := range namespaces {
+		for _, namespace := range secretNamespaces {
 			g.Expect(userClient.List(ctx, &corev1.SecretList{}, client.InNamespace(namespace))).To(Succeed())
+		}
+		for _, namespace := range namespaces {
+			g.Expect(userClient.List(ctx, &corev1.ConfigMapList{}, client.InNamespace(namespace))).To(Succeed())
 		}
 		g.Expect(userClient.List(ctx, &cloudflarev1alpha1.CloudflareAccountList{})).To(Succeed())
 	}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
-	By(name + " cannot read the Secrets of a namespace it does not watch")
+	By(name + " cannot read the Secrets of a namespace it does not use them in")
 	Expect(userClient.List(ctx, &corev1.SecretList{}, client.InNamespace("default"))).NotTo(Succeed())
+	for _, namespace := range namespaces {
+		if !slices.Contains(secretNamespaces, namespace) {
+			Expect(userClient.List(ctx, &corev1.SecretList{}, client.InNamespace(namespace))).NotTo(Succeed())
+		}
+	}
 	return user.Config()
 }
 

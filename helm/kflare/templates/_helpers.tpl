@@ -68,12 +68,15 @@ watchNamespaces rather than in its ClusterRole.
 {{/*
 The namespaces where the controller holds its permissions on Secrets in a Role
 each, and the only ones whose Secrets it caches, separated by commas: the
-release's and secretNamespaces. Empty when it holds them another way: in the
-namespaces it watches (watchNamespaces) or across the cluster
-(rbac.clusterWideSecrets).
+release's and secretNamespaces, or with watchNamespaces, secretNamespaces
+alone, which must be among them. Empty when it holds them another way: in
+every namespace it watches (watchNamespaces without secretNamespaces) or
+across the cluster (rbac.clusterWideSecrets).
 */}}
 {{- define "kflare.secretNamespaces" -}}
-{{- if not (or .Values.watchNamespaces .Values.rbac.clusterWideSecrets) }}
+{{- if .Values.watchNamespaces }}
+{{- .Values.secretNamespaces | uniq | join "," }}
+{{- else if not .Values.rbac.clusterWideSecrets }}
 {{- prepend .Values.secretNamespaces .Release.Namespace | uniq | join "," }}
 {{- end }}
 {{- end }}

@@ -60,7 +60,7 @@ All values are documented in [`values.yaml`](values.yaml) and validated by
 | `autoscaling.behavior` | scale up after 2 minutes above target | The autoscaler's scale-up and scale-down behavior |
 | `crds.enabled` | `true` | Install and upgrade the CRDs with the chart; `false` for every release but one in a cluster |
 | `crds.keep` | `true` | Keep the CRDs on uninstall |
-| `secretNamespaces` | `[]` | Namespaces, besides the release's, where kflare may read and write Secrets: those of Tunnels, WorkerScripts with secret bindings and token Secrets |
+| `secretNamespaces` | `[]` | Namespaces, besides the release's, where kflare may read and write Secrets: those of Tunnels, WorkerScripts with secret bindings and token Secrets. With `watchNamespaces`, those of them where it may, in place of the release's |
 | `allowDefaultNamespace` | `false` | Allow installing into `default`, which the chart refuses otherwise |
 | `watchNamespaces` | `[]` (all) | Namespaces whose kflare resources the release manages, and whose Secrets alone it reads |
 | `watchSelector` | unset (all) | A label selector, such as `kflare.dev/instance=team-a`, that its resources and accounts must match |

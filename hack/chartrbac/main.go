@@ -15,13 +15,15 @@ SPDX-License-Identifier: MIT
 // An installation scoped to some namespaces (watchNamespaces, with
 // rbac.namespaced) grants its ClusterRole the rules of
 // files/manager-cluster-rules.yaml instead, and a Role in each namespace it
-// watches those of files/manager-namespaced-rules.yaml:
+// watches those of files/manager-namespaced-rules.yaml, with those of
+// files/manager-secret-rules.yaml in each where it may use Secrets: every
+// namespace it watches, or those of secretNamespaces.
 //
 //   - The cluster rules are those on cluster-scoped resources, such as
 //     CloudflareAccounts and Namespaces, and on Events: an Event about a
 //     cluster-scoped object goes to the default namespace.
-//   - The namespaced rules are all the others: Secrets, ConfigMaps and
-//     kflare's namespaced kinds.
+//   - The namespaced rules are all the others but those on Secrets:
+//     ConfigMaps and kflare's namespaced kinds.
 //
 // A kflare kind's scope comes from its CRD. Any other resource must be listed
 // in coreResources, so that a marker for a new one fails the command until
@@ -107,12 +109,14 @@ func run(root string) error {
 		return fmt.Errorf("%s: %w", rolePath, err)
 	}
 	others, secrets := splitSecrets(role.Rules)
+	namespaced, _ = splitSecrets(namespaced)
 	for _, out := range []struct {
 		path, what string
 		rules      []rbacv1.PolicyRule
 	}{
 		{clusterRulesPath, "a scoped installation grants across the cluster", cluster},
-		{namespacedRulesPath, "a scoped installation grants in each namespace it watches", namespaced},
+		{namespacedRulesPath, "a scoped installation grants in each namespace it watches, but for those on Secrets",
+			namespaced},
 		{rulesPath, "an installation grants across the cluster, but for those on Secrets", others},
 		{secretRulesPath, "an installation grants on Secrets, in each namespace where it may use them", secrets},
 	} {

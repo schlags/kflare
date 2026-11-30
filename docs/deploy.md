@@ -104,7 +104,7 @@ The chart installs:
 - a ClusterRole for the controller, which grants nothing on Secrets, a Role for its Secrets in the release namespace
   and in each of `secretNamespaces` (see [Security model](#security-model)), and a Role for leader election in the
   release namespace; with `watchNamespaces`, a Role in each of those namespaces holds what the ClusterRole would on
-  them, Secrets included (see [Scoping an installation](#scoping-an-installation))
+  them, Secrets included unless `secretNamespaces` lists where (see [Scoping an installation](#scoping-an-installation))
 - a `kflare-metrics-reader` ClusterRole for whoever scrapes the metrics (see [Monitoring](#monitoring))
 - a HorizontalPodAutoscaler, from 2 to 3 replicas (see [Scaling and resources](#scaling-and-resources))
 - a PodDisruptionBudget, when the Deployment can run more than one replica
@@ -882,14 +882,29 @@ watchNamespaces:
 ```
 
 - **The controller neither watches nor caches anything in other namespaces, Secrets included.** It uses the Secrets
-  of the namespaces listed, in place of the release namespace and `secretNamespaces`, which the chart refuses beside
-  `watchNamespaces`. Its memory follows them (see [Scaling and resources](#scaling-and-resources)).
+  of the namespaces listed, in place of the release namespace, or of those of them `secretNamespaces` lists. Its
+  memory follows them (see [Scaling and resources](#scaling-and-resources)).
 - **Its permissions follow.** The chart grants what the controller needs on Secrets, ConfigMaps and the kflare kinds
   with a Role and a RoleBinding in each namespace listed, and keeps its ClusterRole to what is cluster-wide:
   `CloudflareAccount`s, reading Namespaces (for `spec.allowedNamespaces`), creating Events (a `CloudflareAccount`'s go
   to the `default` namespace), and the metrics reviews with `metrics.secure`. The namespaces must exist before the
   chart is installed: for namespaces created later, `rbac.namespaced: false` grants everything with the ClusterRole, as
   without `watchNamespaces`.
+- **Secrets can be kept to some of them.** A Role that grants Secrets in a namespace lets the controller read, change
+  and delete every Secret there, such as another workload's TLS certificates, and a namespace that holds only rules,
+  Zones or DNS records needs none. List the namespaces where kflare uses Secrets in `secretNamespaces`: those of the
+  token Secrets, Tunnels and WorkerScripts with secret bindings. The Roles in the other namespaces then grant nothing
+  on Secrets, and the controller caches none there; a Tunnel or a WorkerScript with secret bindings there reports
+  `SecretNamespaceNotAllowed`, and kflare makes no Cloudflare call for it. The chart refuses a namespace in
+  `secretNamespaces` that `watchNamespaces` does not list.
+
+  ```yaml
+  watchNamespaces:
+    - kflare          # the token Secret
+    - edge-gateway    # WAFCustomRules, next to the gateway's TLS Secrets
+  secretNamespaces:
+    - kflare
+  ```
 - **It manages the `CloudflareAccount`s whose token Secret is in a namespace it watches**, the only tokens it can read,
   so list the namespace of each token Secret too, such as `kflare` above. A resource that names another account
   reports reason `NotWatched`, and kflare makes no Cloudflare call for it. An account's `spec.allowedNamespaces` still
@@ -969,7 +984,8 @@ crds:
 
   Anything else reports reason `SecretNamespaceNotAllowed`, which names the namespace, and kflare makes no Cloudflare
   call for it: list the namespace in `secretNamespaces`. With `watchNamespaces`, the controller uses Secrets in the
-  namespaces it watches instead (see [Scoping an installation](#scoping-an-installation)).
+  namespaces it watches instead, or in those of them `secretNamespaces` lists (see
+  [Scoping an installation](#scoping-an-installation)).
   `rbac.clusterWideSecrets: true` grants Secrets in every namespace and caches them all, as releases up to 0.5 did,
   for clusters with Tunnels or Workers in more namespaces than a list can keep up with: anyone who holds the
   controller's ServiceAccount token can then read and write every Secret in the cluster.
@@ -1269,8 +1285,8 @@ about 12 seconds, as without them.
   (`autoscaling.behavior`). The limit of 1 CPU is above every burst but a takeover's peak of a few seconds, which it
   slows a little. Go sizes its threads from the limit: 2 under a limit of 1 CPU.
 - **Memory** is mostly the cache of the Secrets the leader may use: those of the release namespace and
-  `secretNamespaces`, of `watchNamespaces`, or the whole cluster's with `rbac.clusterWideSecrets`. The leader needs
-  about 16 MiB, plus one and a half times the size of those Secrets as
+  `secretNamespaces`, of `watchNamespaces` (or those of them `secretNamespaces` lists), or the whole cluster's with
+  `rbac.clusterWideSecrets`. The leader needs about 16 MiB, plus one and a half times the size of those Secrets as
   `kubectl get secrets -n <namespace> -o json | wc -c` counts them for each namespace (`-A` for the whole cluster),
   plus about 15 KiB for each kflare resource. Helm keeps each release's history in Secrets, often most of a cluster's,
   so a release namespace kept for kflare alone holds few. The 100 MiB of

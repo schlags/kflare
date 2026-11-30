@@ -10,6 +10,18 @@ upgrade, and one to a CRD names each kind it changes, which CI checks (`make crd
 under "Upgrading from" the release before, and a deprecation is under "Deprecated", with the earliest release that may
 remove it. Releases up to v0.4.2 describe their breaking changes in their opening paragraph and "Upgrading from".
 
+## Unreleased
+
+### The Helm chart
+
+- **`secretNamespaces` works with `watchNamespaces`**, which the chart refused: it lists the namespaces among those
+  watched where kflare may use Secrets, and the Roles in the others grant nothing on Secrets. A namespace that holds
+  only rules, Zones or DNS records, next to another workload's Secrets such as a gateway's TLS certificates, no longer
+  gives the controller read, write and delete on them. A Tunnel or a WorkerScript with secret bindings in such a
+  namespace reports `SecretNamespaceNotAllowed`. Without `secretNamespaces`, a scoped installation's Roles grant what
+  they did, and `files/manager-namespaced-rules.yaml` now leaves Secrets to `files/manager-secret-rules.yaml`, which
+  the chart adds to them ([Scoping an installation](docs/deploy.md#scoping-an-installation)).
+
 ## v0.6.0 (alpha)
 
 The tenth alpha release of kflare: the API is still `v1alpha1`, and it needs Kubernetes 1.34 or newer. A resource can

@@ -5,7 +5,8 @@
 {{- $secretNamespaces := include "kflare.secretNamespaces" . }}
 {{- if $namespaced }}
 # With watchNamespaces and rbac.namespaced, only those on what is cluster-wide
-# (hack/chartrbac): a Role in each watched namespace grants the others.
+# (hack/chartrbac): a Role in each watched namespace grants the others, but for
+# those on Secrets when secretNamespaces lists where the controller uses them.
 {{- else if $secretNamespaces }}
 # All but those on Secrets, which a Role grants in the release namespace and in
 # each of secretNamespaces.
@@ -58,8 +59,9 @@ subjects:
 {{- if $namespaced }}
 {{- range $namespace := .Values.watchNamespaces }}
 ---
-# The controller's permissions on Secrets, ConfigMaps and kflare's namespaced
-# kinds in a namespace it watches (hack/chartrbac).
+# The controller's permissions on ConfigMaps and kflare's namespaced kinds in a
+# namespace it watches (hack/chartrbac), and on Secrets unless secretNamespaces
+# lists the namespaces where it uses them, which a Role of their own grants.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -69,6 +71,9 @@ metadata:
     {{- include "kflare.labels" $ | nindent 4 }}
 rules:
 {{ $.Files.Get "files/manager-namespaced-rules.yaml" | trimSuffix "\n" }}
+{{- if not $secretNamespaces }}
+{{ $.Files.Get "files/manager-secret-rules.yaml" | trimSuffix "\n" }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

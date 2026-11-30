@@ -87,9 +87,12 @@ serviceAccount:
 # other Secret. An account's token Secret, a Tunnel (kflare writes its token
 # Secret next to it) and a WorkerScript with secret bindings must each be in
 # one of them or in the release namespace: elsewhere they report
-# SecretNamespaceNotAllowed. Not used with watchNamespaces, which limits
-# Secrets to the namespaces it lists, nor with rbac.clusterWideSecrets. See
-# the deploy guide's Security model.
+# SecretNamespaceNotAllowed. With watchNamespaces, it lists those of them
+# where kflare may use Secrets, in place of the release namespace, and the
+# Roles in the others grant nothing on Secrets: for a namespace that holds
+# only rules, next to other workloads' Secrets. Empty, kflare uses Secrets in
+# every namespace it watches. Not used with rbac.clusterWideSecrets. See the
+# deploy guide's Security model.
 secretNamespaces: []
 
 # -- Allow installing into the default namespace. The release namespace is
@@ -101,7 +104,7 @@ allowDefaultNamespace: false
 # [team-a, team-b]. The controller neither watches nor caches anything in
 # other namespaces, Secrets included, and with rbac.namespaced it holds its
 # permissions on Secrets in these namespaces only, in place of the release
-# namespace and secretNamespaces. It manages a
+# namespace, or in those of them secretNamespaces lists. It manages a
 # CloudflareAccount only if the account's token Secret is in one of them, so
 # list the namespace of each token Secret too. Empty manages every namespace.
 # See the deploy guide's Scoping an installation.

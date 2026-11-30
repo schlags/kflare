@@ -224,6 +224,12 @@ helm-lint: helm ## Lint the chart and render it with default and non-default val
 		$(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
 			--set 'secretNamespaces={team-a,team-b}' > /dev/null; \
 		$(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
+			--set 'watchNamespaces={kflare,team-a}','secretNamespaces={kflare}' > /dev/null; \
+		if $(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
+			--set 'watchNamespaces={kflare}','secretNamespaces={team-a}' > /dev/null 2>&1; then \
+			echo "the chart rendered with secretNamespaces outside watchNamespaces"; exit 1; \
+		fi; \
+		$(HELM) template kflare helm/kflare --namespace kflare --kube-version $$v \
 			--set rbac.clusterWideSecrets=true > /dev/null; \
 		$(HELM) template kflare helm/kflare --namespace default --kube-version $$v \
 			--set allowDefaultNamespace=true > /dev/null; \

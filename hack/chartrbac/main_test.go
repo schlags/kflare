@@ -70,27 +70,29 @@ func grants(rules []rbacv1.PolicyRule) map[grant]bool {
 	return all
 }
 
-// TestCommittedRulesSplitTheRole checks the committed rules against the role
-// they come from: together they grant exactly what it grants, no grant is in
-// both, Secrets and ConfigMaps are granted only per namespace, and
-// CloudflareAccounts, Namespaces and Events only across the cluster.
+// TestCommittedRulesSplitTheRole checks the committed rules of a scoped
+// installation against the role they come from: the cluster, namespaced and
+// Secret rules together grant exactly what it grants, no grant is in two of
+// them, Secrets are granted only by the Secret rules, ConfigMaps only per
+// namespace, and CloudflareAccounts, Namespaces and Events only across the
+// cluster.
 func TestCommittedRulesSplitTheRole(t *testing.T) {
 	var role rbacv1.ClusterRole
 	readYAML(t, filepath.Join(repoRoot, rolePath), &role)
-	var cluster, namespaced []rbacv1.PolicyRule
+	var cluster, namespaced, secrets []rbacv1.PolicyRule
 	readYAML(t, filepath.Join(repoRoot, clusterRulesPath), &cluster)
 	readYAML(t, filepath.Join(repoRoot, namespacedRulesPath), &namespaced)
+	readYAML(t, filepath.Join(repoRoot, secretRulesPath), &secrets)
 
-	clusterGrants, namespacedGrants := grants(cluster), grants(namespaced)
+	clusterGrants, namespacedGrants, secretGrants := grants(cluster), grants(namespaced), grants(secrets)
 	union := map[grant]bool{}
-	for g := range clusterGrants {
-		if namespacedGrants[g] {
-			t.Errorf("%+v is granted both across the cluster and per namespace", g)
+	for _, part := range []map[grant]bool{clusterGrants, namespacedGrants, secretGrants} {
+		for g := range part {
+			if union[g] {
+				t.Errorf("%+v is granted by two of the cluster, namespaced and Secret rules", g)
+			}
+			union[g] = true
 		}
-		union[g] = true
-	}
-	for g := range namespacedGrants {
-		union[g] = true
 	}
 	if want := grants(role.Rules); !reflect.DeepEqual(union, want) {
 		t.Errorf("the split rules grant %v, the role %v", union, want)
@@ -106,9 +108,17 @@ func TestCommittedRulesSplitTheRole(t *testing.T) {
 		if base == "cloudflareaccounts" || base == "namespaces" || base == "events" {
 			t.Errorf("%+v is granted only in watched namespaces", g)
 		}
+		if base == "secrets" {
+			t.Errorf("%+v is granted in every watched namespace, not only where Secrets are used", g)
+		}
+	}
+	for _, want := range []grant{{"", "secrets", "get"}, {"", "secrets", "patch"}} {
+		if !secretGrants[want] {
+			t.Errorf("%+v is not granted by the Secret rules", want)
+		}
 	}
 	for _, want := range []grant{
-		{"", "secrets", "get"}, {"", "secrets", "patch"}, {"", "configmaps", "watch"},
+		{"", "configmaps", "watch"},
 		{"kflare.dev", "zones", "update"}, {"kflare.dev", "dnsrecords/status", "update"},
 	} {
 		if !namespacedGrants[want] {

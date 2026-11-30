@@ -249,58 +249,63 @@ var _ = Describe("An installation that may use Secrets in some namespaces", func
 		})
 	})
 
+	// createAccount creates the CloudflareAccount name, without status, and
+	// its token Secret in secretNamespace.
+	createAccount := func(name, secretNamespace string) {
+		GinkgoHelper()
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-token", Namespace: secretNamespace},
+			Data:       map[string][]byte{"CF_API_TOKEN": []byte(name + "-token")},
+		}
+		Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+		DeferCleanup(forceDelete, ctx, &corev1.Secret{}, client.ObjectKeyFromObject(secret))
+		account := scopedAccount(name, nil, secretNamespace)
+		account.Status = cloudflarev1alpha1.CloudflareAccountStatus{}
+		Expect(k8sClient.Create(ctx, account)).To(Succeed())
+		DeferCleanup(forceDelete, ctx, &cloudflarev1alpha1.CloudflareAccount{}, types.NamespacedName{Name: name})
+	}
+	// createTunnel creates the Tunnel edge in namespace, which uses account.
+	createTunnel := func(namespace, account string) types.NamespacedName {
+		GinkgoHelper()
+		tunnel := &cloudflarev1alpha1.Tunnel{
+			ObjectMeta: metav1.ObjectMeta{Name: "edge", Namespace: namespace},
+			Spec: cloudflarev1alpha1.TunnelSpec{
+				AccountRef: corev1.LocalObjectReference{Name: account},
+				Name:       namespace + "-edge",
+				TunnelSpecExtras: cloudflarev1alpha1.TunnelSpecExtras{
+					CredentialsSecretRef: cloudflarev1alpha1.TunnelCredentialsSecretReference{Name: "edge-token"},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, tunnel)).To(Succeed())
+		key := client.ObjectKeyFromObject(tunnel)
+		DeferCleanup(forceDelete, ctx, &cloudflarev1alpha1.Tunnel{}, key)
+		DeferCleanup(forceDelete, ctx, &corev1.Secret{}, types.NamespacedName{Name: "edge-token", Namespace: namespace})
+		return key
+	}
+	// expectReady waits for obj's Ready condition at key to have reason, and
+	// returns it.
+	expectReady := func(obj conditionedObject, key types.NamespacedName, reason string) metav1.Condition {
+		GinkgoHelper()
+		var ready metav1.Condition
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, key, obj)).To(Succeed())
+			cond := meta.FindStatusCondition(obj.GetConditions(), cloudflarev1alpha1.ConditionReady)
+			g.Expect(cond).NotTo(BeNil())
+			g.Expect(cond.Reason).To(Equal(reason), cond.Message)
+			ready = *cond
+		}, timeout, interval).Should(Succeed())
+		return ready
+	}
+
 	It("syncs its cache and reconciles holding the chart's default rules, and reports a Secret elsewhere", func() {
 		const release, listed, unlisted = "secretns-release", "secretns-listed", "secretns-unlisted"
 		for _, namespace := range []string{release, listed, unlisted} {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(Succeed())
 		}
-		createAccount := func(name, secretNamespace string) {
-			GinkgoHelper()
-			secret := &corev1.Secret{
-				ObjectMeta: metav1.ObjectMeta{Name: name + "-token", Namespace: secretNamespace},
-				Data:       map[string][]byte{"CF_API_TOKEN": []byte(name + "-token")},
-			}
-			Expect(k8sClient.Create(ctx, secret)).To(Succeed())
-			DeferCleanup(forceDelete, ctx, &corev1.Secret{}, client.ObjectKeyFromObject(secret))
-			account := scopedAccount(name, nil, secretNamespace)
-			account.Status = cloudflarev1alpha1.CloudflareAccountStatus{}
-			Expect(k8sClient.Create(ctx, account)).To(Succeed())
-			DeferCleanup(forceDelete, ctx, &cloudflarev1alpha1.CloudflareAccount{}, types.NamespacedName{Name: name})
-		}
-		createTunnel := func(namespace string) types.NamespacedName {
-			GinkgoHelper()
-			tunnel := &cloudflarev1alpha1.Tunnel{
-				ObjectMeta: metav1.ObjectMeta{Name: "edge", Namespace: namespace},
-				Spec: cloudflarev1alpha1.TunnelSpec{
-					AccountRef: corev1.LocalObjectReference{Name: "secretns-main"},
-					Name:       namespace + "-edge",
-					TunnelSpecExtras: cloudflarev1alpha1.TunnelSpecExtras{
-						CredentialsSecretRef: cloudflarev1alpha1.TunnelCredentialsSecretReference{Name: "edge-token"},
-					},
-				},
-			}
-			Expect(k8sClient.Create(ctx, tunnel)).To(Succeed())
-			key := client.ObjectKeyFromObject(tunnel)
-			DeferCleanup(forceDelete, ctx, &cloudflarev1alpha1.Tunnel{}, key)
-			DeferCleanup(forceDelete, ctx, &corev1.Secret{}, types.NamespacedName{Name: "edge-token", Namespace: namespace})
-			return key
-		}
-		expectReady := func(obj conditionedObject, key types.NamespacedName, reason string) metav1.Condition {
-			GinkgoHelper()
-			var ready metav1.Condition
-			Eventually(func(g Gomega) {
-				g.Expect(k8sClient.Get(ctx, key, obj)).To(Succeed())
-				cond := meta.FindStatusCondition(obj.GetConditions(), cloudflarev1alpha1.ConditionReady)
-				g.Expect(cond).NotTo(BeNil())
-				g.Expect(cond.Reason).To(Equal(reason), cond.Message)
-				ready = *cond
-			}, timeout, interval).Should(Succeed())
-			return ready
-		}
-
 		createAccount("secretns-main", release)
 		createAccount("secretns-elsewhere", unlisted)
-		inListed, inUnlisted := createTunnel(listed), createTunnel(unlisted)
+		inListed, inUnlisted := createTunnel(listed, "secretns-main"), createTunnel(unlisted, "secretns-main")
 
 		store := newFakeCRUDStore[shared.CloudflareTunnel](tunnelListPageSize, "")
 		hooks := newFakeTunnelHooksAPI(store)
@@ -353,6 +358,70 @@ var _ = Describe("An installation that may use Secrets in some namespaces", func
 			return apierrors.IsNotFound(err)
 		}, 2*time.Second, interval).Should(BeTrue())
 	})
+
+	It("uses Secrets only in the namespaces it lists among those it watches, holding the chart's rules for that",
+		func() {
+			const home, gateway = "secretns-watched-home", "secretns-watched-gateway"
+			for _, namespace := range []string{home, gateway} {
+				Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: namespace}})).To(
+					Succeed())
+			}
+			createAccount("secretns-watched", home)
+			inHome, inGateway := createTunnel(home, "secretns-watched"), createTunnel(gateway, "secretns-watched")
+			secret := &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "gateway-tls", Namespace: gateway},
+				Data:       map[string][]byte{"tls.key": []byte("key")},
+			}
+			Expect(k8sClient.Create(ctx, secret)).To(Succeed())
+			DeferCleanup(forceDelete, ctx, &corev1.Secret{}, client.ObjectKeyFromObject(secret))
+
+			scope, err := mustWatchScope(home+","+gateway, "", k8sClient).WithSecretNamespaces(home)
+			Expect(err).NotTo(HaveOccurred())
+			store := newFakeCRUDStore[shared.CloudflareTunnel](tunnelListPageSize, "")
+			hooks := newFakeTunnelHooksAPI(store)
+			// The user holds no rule on the Secrets of gateway: a cache with a
+			// Secret informer there would never sync.
+			startScopedManager(ctx, installationUserWithSecrets(ctx, "secretns-watched-manager",
+				[]string{home, gateway}, []string{home}), scope, func(mgr manager.Manager) error {
+				accounts := &CloudflareAccountReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+					NewCFClient: func(string) (CloudflareAccountAPI, error) {
+						return &fakeCFClient{account: accounts.Account{Name: "Secret Scoped"}}, nil
+					}}
+				if err := accounts.SetupWithManager(mgr); err != nil {
+					return err
+				}
+				return (&TunnelReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(),
+					NewTunnelAPI: func(string) (TunnelAPI, error) { return fakeTunnelAPI{store, hooks}, nil },
+				}).SetupWithManager(mgr)
+			})
+
+			By("validating the account whose token Secret is in the listed namespace, and protecting the Secret")
+			expectReady(&cloudflarev1alpha1.CloudflareAccount{}, types.NamespacedName{Name: "secretns-watched"},
+				"Validated")
+			token := &corev1.Secret{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "secretns-watched-token", Namespace: home}, token)).To(
+				Succeed())
+			Expect(token.Finalizers).To(ContainElement(tokenSecretFinalizer))
+
+			By("writing the token Secret of the Tunnel in the listed namespace")
+			expectReady(&cloudflarev1alpha1.Tunnel{}, inHome, "Synced")
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "edge-token", Namespace: home}, token)).To(Succeed())
+			Expect(token.Data).To(HaveKeyWithValue(cloudflarev1alpha1.TunnelTokenKey, []byte("token-1")))
+
+			By("reporting the Tunnel in the other namespace it watches, with no tunnel created and nothing written")
+			tunnel := &cloudflarev1alpha1.Tunnel{}
+			ready := expectReady(tunnel, inGateway, reasonSecretNamespaceNotAllowed)
+			Expect(ready.Message).To(HavePrefix(`Its credentials Secret "edge-token" is in namespace ` +
+				`"secretns-watched-gateway", where this kflare installation may not use Secrets (it may in ` +
+				`secretns-watched-home)`))
+			Expect(tunnel.Status.CloudflareMetadata.TunnelID).To(BeEmpty())
+			Consistently(func() bool {
+				err := k8sClient.Get(ctx, types.NamespacedName{Name: "edge-token", Namespace: gateway}, token)
+				return apierrors.IsNotFound(err)
+			}, 2*time.Second, interval).Should(BeTrue())
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(secret), token)).To(Succeed())
+			Expect(token.Finalizers).To(BeEmpty())
+		})
 })
 
 // failingReads is a client whose reads fail the spec.
